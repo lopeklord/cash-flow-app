@@ -14,7 +14,7 @@ const shiftMonth = (m, n) => iso(new Date(+m.slice(0, 4), +m.slice(5) - 1 + n, 1
 const monthName = m => NAMES[+m.slice(5) - 1];
 const parseMoney = s => { const t = s.replace(/,/g, '').replace(/^\s*RM\s*/i, '').trim(); if (!t) return null; try { const v = Engine.money(Engine.calc(t)); return v >= 0 ? v : NaN; } catch { return NaN; } };
 
-const VERSION = '1.0';
+const VERSION = '1.1';
 const LEFT_OUT = '-';
 let view = 'lines', month = today().slice(0, 7), day = null, dayPickedAt = 0;   // day null: today
 let base = null, sorter = null, problem = '';
@@ -277,7 +277,7 @@ $('tabMonth').onclick = () => { view = 'month'; paint(); };
 $('cards').onclick = ev => {
   const b = ev.target.closest('button'), id = b?.closest('.q').dataset.id;
   if (!b) return;
-  if ('more' in b.dataset) openSheet(id); else settle(id, JSON.parse(b.dataset.how));
+  if ('more' in b.dataset) openSheet(id, !find(id).v.placeOpen); else settle(id, JSON.parse(b.dataset.how));
 };
 $('lines').onclick = ev => { const b = ev.target.closest('.row'); if (b && sorter) openSheet(b.dataset.id); else if (b) toast('Load your sorting rules first, then you can change lines.'); };
 
@@ -288,13 +288,15 @@ function options(first, chosen) {
   return opt('', first) + ['variable', 'irregular', 'fixed', 'receivables', 'other_income', 'investments'].map(g =>
     `<optgroup label="${names[g]}">${[...(g === 'other_income' ? ['Variable Allowance'] : []), ...sorter.groups[g]].map(c => opt(c, c)).join('')}</optgroup>`).join('') + opt(LEFT_OUT, 'Don’t count this line');
 }
-function openSheet(id) {
+function openSheet(id, amount) {
   const x = find(id); if (!x) return;
   sheetId = id; splitting = false; touched = {};
   $('sText').value = x.e.t; $('sDay').value = x.e.d; $('sRate').value = x.e.r ?? ''; $('sheetNote').textContent = '';
   $('pAmount').value = ''; $('pCat').innerHTML = options('Choose a row', '');
   sheetFill(x.e.c || (x.e.n ? LEFT_OUT : ''));
   if (!$('sheet').open) $('sheet').showModal();
+  const f = !amount ? $('sheetTitle') : x.v.line.foreign ? $('sRate') : $('sAmount');        // no keyboard over the sheet unless a number is wanted
+  f.focus(); f.select?.();
 }
 // what the sheet would save, and the same line as the rules alone see it
 function sheetLine() {
