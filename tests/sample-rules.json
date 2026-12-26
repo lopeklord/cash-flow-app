@@ -1,0 +1,20 @@
+{"app":"cash-flow","v":1,"rules":{
+ "typos":{"lumch":"lunch"},
+ "tags":{"gift":"Gifts","book to food":"Food","book to toll":"Toll","book to fuel":"Fuel","book to gifts":"Gifts","book to transport":"Transport","book to groceries":"Groceries","book to for others":"For Others","book to rent":"Rent","book to shares":"Shares","book to medical":"Medical","book to holiday":"Holiday","book to variable allowance":"Variable Allowance","book to other cash inflow":"Other Cash Inflow","book to receivables received":"Receivables Received","book to receivables owed new":"Receivables Owed (New)"},
+ "categories":{"income":["Gross Income","Variable Allowance"],"investments":["Shares"],"fixed":["Rent"],"variable":["Food","Fuel","Toll","Groceries","Transport","Gifts","For Others"],"irregular":["Holiday","Medical"],"other_income":["Other Cash Inflow","Investment Withdrawals"],"receivables":["Receivables Received","Receivables Owed (New)"]},
+ "rules":[
+  {"id":"meal","match":{"any":["lunch","dinner","breakfast","food","coffee"]},"category":"Food","priority":40,"unknown_words":"review"},
+  {"id":"others","match":{"any":["others","for others"]},"category":"For Others","priority":75},
+  {"id":"toll","match":{"any":["toll"]},"category":"Toll","priority":80},
+  {"id":"fuel","match":{"any":["fuel","petrol"]},"category":"Fuel","priority":80},
+  {"id":"groceries","match":{"any":["groceries","grocery"]},"category":"Groceries","priority":70},
+  {"id":"transport","match":{"any":["bus","train","taxi"]},"category":"Transport","priority":75},
+  {"id":"rent","match":{"any":["rent"]},"category":"Rent","priority":90},
+  {"id":"shares","match":{"any":["shares"]},"category":"Shares","priority":85},
+  {"id":"hotel","match":{"any":["hotel","flight"]},"category":"Holiday","priority":74},
+  {"id":"rec-in","sign":"inflow","match":{"any":["rec"]},"category":"Receivables Received","priority":90},
+  {"id":"rec-out","sign":"outflow","match":{"any":["rec"]},"category":"Receivables Owed (New)","priority":90},
+  {"id":"clinic","match":{"any":["clinic"]},"category":"Medical","priority":70,"confidence":"medium","always_ask":true,"ask":"Will someone pay this back?","chips":[["Yes, they'll pay me back","Receivables Owed (New)"],["No, it's my own cost","Medical"]]},
+  {"id":"left-out","match":{"any":["exclude from cash flow"]},"status":"not_booked","priority":99},
+  {"id":"wallet","match":{"exact":"wallet"},"status":"not_booked","priority":99}],
+ "history":[["lunch","out","2026-01","Food"],["bus card","out","2026-01","Transport"]]}}

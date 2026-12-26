@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cash flow</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="description" content="Type what you paid, one short line at a time. Your lines stay on your device.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cash flow">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
+<style>
+@font-face{font-family:Archivo;src:url(archivo.woff2) format('woff2');font-weight:400 800;font-stretch:100% 112%;font-display:swap}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#000,#fff);--soft:light-dark(#616161,#a8a8a8);--line:light-dark(#d9d9d9,#333);--band:light-dark(#000,#222);--red:#e4002b;--redtext:light-dark(#d10027,#ff6b7d);--field:light-dark(#fff,#0e0e0e)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 16px}
+h1,h2,.num{font-weight:800;font-stretch:112%;line-height:1.05;margin:0}
+.num,.rm{font-variant-numeric:tabular-nums}
+
+header{border-top:8px solid var(--ink)}
+.top{display:flex;align-items:center;gap:4px;padding:10px 0 6px}
+.top h1{font-size:32px;flex:1}
+.step{width:44px;height:44px;display:grid;place-items:center;flex:none}
+.step svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2.6}
+.step:disabled{opacity:.25;cursor:default}
+.tabs{display:flex;gap:20px}
+.tabs button{height:44px;color:var(--soft);font-weight:600;border-bottom:4px solid transparent}
+.tabs button[aria-pressed=true]{color:var(--ink);border-color:var(--ink)}
+#status{display:block;width:100%;font-size:15px;font-weight:600;color:var(--redtext);padding:8px 0 10px;text-decoration:underline}#status:disabled{text-decoration:none;cursor:default}
+
+#composer{background:var(--band);color:#fff;position:sticky;top:0;z-index:2}
+#composer .wrap{padding-top:4px;padding-bottom:10px}
+.day{display:flex;align-items:center}
+.day label{position:relative;flex:1;text-align:center;font-weight:600;height:44px;display:grid;place-items:center}
+.day input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.day label:focus-within{outline:3px solid var(--red)}
+.entry{display:flex;gap:8px}
+#line{flex:1;height:52px;border:0;border-radius:0;background:#fff;color:#000;padding:0 14px;font-size:20px;font-weight:600}
+#line::placeholder{color:#767676;font-weight:400}
+#add{background:var(--red);color:#fff;font-weight:800;padding:0 18px;height:52px}
+#preview{min-height:22px;margin-top:8px;font-size:15px;color:#d6d6d6;overflow-wrap:anywhere}
+#preview b{color:#fff}
+
+#ask,#setup{background:var(--red);color:#fff}
+#setup .wrap{padding-top:16px;padding-bottom:18px}#setup h2{font-size:20px}#setup p{margin:4px 0 12px}
+.pick{position:relative;display:flex;align-items:center;justify-content:center;min-height:52px;background:#fff;color:#000;font-weight:800;padding:10px 16px}
+.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.pick:focus-within{outline:3px solid var(--red);outline-offset:2px}
+#install{padding:32px 16px;max-width:560px;margin:0 auto}#install h1{font-size:32px}#install li{margin:12px 0;font-size:18px}#install img{width:96px;height:96px;display:block;margin-bottom:20px}
+.install header,.install #composer,.install main,.install #ask,.install #setup{display:none!important}
+#ask h2{font-size:20px;padding:16px 0 4px}
+.q{padding:12px 0 16px;border-top:1px solid #ffffff66}
+.q:first-of-type{border:0}
+.q .what{display:flex;gap:12px;font-weight:800;font-size:18px;overflow-wrap:anywhere}
+.q .what span:first-child{flex:1}
+.q p{margin:2px 0 10px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips button{min-height:44px;padding:8px 14px;background:#fff;color:#000;font-weight:600}
+.chips .quiet{background:none;color:#fff;box-shadow:inset 0 0 0 2px #fff}
+#ask :focus-visible{outline-color:#000}
+
+.d{display:grid;grid-template-columns:76px minmax(0,1fr);border-top:3px solid var(--ink);padding:10px 0 14px}
+.d .num{font-size:40px}
+.d .sub{font-size:13px;color:var(--soft);line-height:1.35}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;padding:8px 0;border-bottom:1px solid var(--line);min-height:44px}
+.row:last-child{border:0}
+.row .t{overflow-wrap:anywhere;font-weight:600}
+.row .c{grid-column:1/-1;font-size:14px;color:var(--soft)}
+.row.open .c{color:var(--redtext);font-weight:600}
+.row.in .rm::before{content:"+"}
+.row.off .t,.row.off .rm{text-decoration:line-through;color:var(--soft)}
+.row.new{animation:new 1.6s}
+@keyframes new{from{background:#e4002b33}}
+.empty{padding:28px 0;color:var(--soft);max-width:34em}
+
+#month{padding-bottom:40px}
+.sum{display:flex;gap:32px;padding:16px 0}
+.sum .num{font-size:clamp(24px,7.5vw,34px)}
+.big{display:block;width:100%;min-height:56px;background:var(--red);color:#fff;font-weight:800;font-size:18px;text-align:center;padding:10px 16px}
+.big.dark{background:var(--ink);color:var(--bg)}.big.line{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink)}.big+.big,.big+.pick{margin-top:8px}.big:disabled{opacity:.35;cursor:default}
+#month .pick{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px var(--ink);font-size:18px}.warn{color:var(--redtext);font-weight:600;margin:0 0 12px}
+.hint{font-size:15px;color:var(--soft);margin:8px 0 0}
+#month h2{font-size:22px;border-top:3px solid var(--ink);padding:12px 0 6px;margin-top:28px}
+.cat{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:7px 0}
+.cat i{grid-column:1/-1;height:6px;background:var(--ink)}
+.group{display:flex;justify-content:space-between;font-weight:800;padding:14px 0 2px}
+textarea{width:100%;border:2px solid var(--ink);border-radius:0;background:var(--field);padding:10px 12px;resize:vertical}
+summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600;text-decoration:underline}
+
+dialog{border:0;padding:0;width:min(560px,100%);max-width:100%;max-height:92dvh;margin:auto auto 0;background:var(--bg);color:var(--ink);border-top:8px solid var(--red)}
+dialog::backdrop{background:#0009}
+dialog form{padding:14px 16px 18px;display:grid;gap:12px}
+dialog h2{font-size:22px}
+.f{display:grid;gap:4px;font-size:14px;font-weight:600}
+.f input,.f select{height:48px;width:100%;border:2px solid var(--ink);border-radius:0;background:var(--field);padding:0 12px;font-size:17px;font-weight:400;-webkit-appearance:none;appearance:none}
+.f select{background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:8px 8px;background-position:right 20px center,right 12px center;background-repeat:no-repeat;padding-right:36px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.check{display:flex;gap:10px;align-items:center;min-height:44px}
+.check input{width:24px;height:24px;accent-color:var(--red);flex:none}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts button{min-height:48px;padding:0 16px;font-weight:600;box-shadow:inset 0 0 0 2px var(--ink)}
+.acts .main{background:var(--red);color:#fff;box-shadow:none;font-weight:800;flex:1;text-align:center}
+#toast{position:fixed;inset:auto 16px 16px;z-index:5;max-width:560px;margin:0 auto;background:var(--ink);color:var(--bg);display:flex;align-items:center;gap:12px;padding:6px 8px 6px 16px;min-height:52px;overflow-wrap:anywhere}
+#toast span{flex:1}
+#toast button{height:44px;padding:0 12px;font-weight:800;text-decoration:underline}
+@media(min-width:900px){
+ .cols{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:48px}.cols>section{display:block!important}.tabs{display:none}
+ #month .big{margin-top:0}dialog{margin:auto}.d{grid-template-columns:110px minmax(0,1fr)}.d .num{font-size:52px}
+}
+@media(prefers-reduced-motion:reduce){.row.new{animation:none}}
+</style>
+</head>
+<body>
+<div id="install" hidden><img src="icon-180.png" alt=""><h1>Put Cash flow on your Home Screen</h1>
+  <ol><li>Tap <b>Share</b> in Safari.</li><li>Tap <b>Add to Home Screen</b>, keep <b>Open as Web App</b> on, then tap <b>Add</b>.</li><li>Open Cash flow from its new icon.</li></ol>
+  <p>Your lines are kept inside the app on your Home Screen, so you type them there and not here.</p></div>
+<header><div class="wrap">
+  <div class="top"><h1 id="title">Cash flow</h1>
+    <button class="step" id="prev" aria-label="Month before"><svg viewBox="0 0 20 20"><path d="M13 3 6 10l7 7"/></svg></button>
+    <button class="step" id="next" aria-label="Month after"><svg viewBox="0 0 20 20"><path d="m7 3 7 7-7 7"/></svg></button></div>
+  <div class="tabs"><button id="tabLines" aria-pressed="true">Lines</button><button id="tabMonth" aria-pressed="false">Month and copy</button></div>
+  <button type="button" id="status" hidden></button>
+</div></header>
+<form id="composer" autocomplete="off"><div class="wrap">
+  <div class="day">
+    <button type="button" class="step" id="dayBack" aria-label="Day before"><svg viewBox="0 0 20 20"><path d="M13 3 6 10l7 7"/></svg></button>
+    <label><span id="dayText"></span><input type="date" id="day" aria-label="Day"></label>
+    <button type="button" class="step" id="dayOn" aria-label="Day after"><svg viewBox="0 0 20 20"><path d="m7 3 7 7-7 7"/></svg></button></div>
+  <div class="entry"><input id="line" type="text" placeholder="lunch 10" aria-label="What you paid" enterkeyhint="done" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="400"><button id="add">Add</button></div>
+  <div id="preview" aria-live="polite"></div>
+</div></form>
+<div id="setup" hidden><div class="wrap"><h2>Load your sorting rules</h2><p>Choose your rules file or a backup once. You can already add lines, and they get sorted as soon as the rules are in.</p>
+  <label class="pick">Choose the file<input type="file" id="rulesFile"></label></div></div>
+<div id="ask" hidden><div class="wrap"><h2 id="askTitle"></h2><div id="cards"></div></div></div>
+<main class="wrap cols">
+  <section id="lines"></section>
+  <section id="month" hidden>
+    <div class="sum"><div><div class="num" id="out"></div>Money out</div><div><div class="num" id="in"></div>Money in</div></div>
+    <p class="warn" id="changed" hidden></p>
+    <button class="big" id="copy"></button>
+    <button class="big line" id="file">Send it as a file</button>
+    <p class="hint" id="copyNote"></p>
+    <details id="seen"><summary>See what is copied</summary><textarea id="copied" rows="10" readonly aria-label="The month as text"></textarea></details>
+    <h2>Where it went</h2><div id="cats"></div>
+    <h2>Bring in your notes</h2>
+    <p class="hint">Copy a month from the Notes app and paste it here. Lines that are already in the app are skipped.</p>
+    <p><textarea id="paste" rows="5" aria-label="Your notes" placeholder="1226E&#10;&#10;1 lunch 10&#10;toll 2.5"></textarea></p>
+    <p class="hint" id="pasteNote" aria-live="polite"></p>
+    <button class="big dark" id="bring">Bring them in</button>
+    <h2>Backup</h2>
+    <p class="hint" id="backupNote"></p>
+    <p><button class="big dark" id="backup">Save a backup</button><label class="pick">Load a backup or new rules<input type="file" id="restore"></label></p>
+    <p class="hint" id="version"></p>
+  </section>
+</main>
+<dialog id="sheet"><form method="dialog" id="form">
+  <h2>Change this line</h2>
+  <label class="f">Line<input id="sText" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="400"></label>
+  <label class="f">Where it goes<select id="sCat"></select></label>
+  <label class="f" id="rateBox"><span id="rateLabel"></span><input id="sRate" type="text" inputmode="decimal"></label>
+  <div class="two"><label class="f">Amount in RM<input id="sAmount" type="text" inputmode="decimal"></label><label class="f">Day<input id="sDay" type="date"></label></div>
+  <div id="splitBox" hidden><div class="two"><label class="f">Second part in RM<input id="pAmount" type="text" inputmode="decimal"></label><label class="f">Goes to<select id="pCat"></select></label></div><p class="hint" id="splitNote"></p></div>
+  <label class="check" id="keepBox"><input type="checkbox" id="sKeep"><span id="keepText"></span></label>
+  <p class="hint" id="sheetNote" role="alert"></p>
+  <div class="acts"><button type="button" id="sDelete">Delete</button><button type="button" id="sSplit">Split</button><button type="button" id="sCancel">Cancel</button><button class="main" id="sSave">Save</button></div>
+</form></dialog>
+<div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
