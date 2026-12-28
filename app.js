@@ -14,7 +14,7 @@ const shiftMonth = (m, n) => iso(new Date(+m.slice(0, 4), +m.slice(5) - 1 + n, 1
 const monthName = m => NAMES[+m.slice(5) - 1];
 const parseMoney = s => { const t = s.replace(/,/g, '').replace(/^\s*RM\s*/i, '').trim(); if (!t) return null; try { const v = Engine.money(Engine.calc(t)); return v >= 0 ? v : NaN; } catch { return NaN; } };
 
-const VERSION = '1.1';
+const VERSION = '1.2';
 const LEFT_OUT = '-';
 let view = 'lines', month = today().slice(0, 7), day = null, dayPickedAt = 0;   // day null: today
 let base = null, sorter = null, problem = '';
@@ -146,7 +146,7 @@ function question(e, v) {
     else if (p.why === 'bracket') { q = 'You named a row in the brackets. Is it this one?'; add(guess, { c: guess }); (p.options || []).forEach(c => add(c, { c })); }
     else if (p.guesses.length) { q = `Did you mean “${p.guesses.map(g => g[1]).join(' ')}”?`; if (guess) add(`Yes: ${guess}`, { c: guess }); near(); }
     else if (guess) { q = v.line.unsure && e.t.includes('?') ? 'You put a question mark on this one. Where does it go?' : v.line.unsure && v.amount !== null ? `I read this as RM ${rm(v.amount)}. Does it go to ${guess}?` : `Does this go to ${guess}?`; add(guess, { c: guess }); near(); }
-    else { q = 'This is new. Where does it go?'; near(); if (!chips.length) (v.line.inflow ? ['Other Cash Inflow', 'Receivables Received'] : ['Food', 'Shopping', 'For Others']).forEach(c => sorter.labels.has(c) && add(c, { c })); }
+    else { q = 'This is new. Where does it go?'; near(); if (!chips.length) (v.line.inflow ? ['Other Cash Inflow', 'Receivables Received'] : ['Food', 'Transport', 'Shopping', 'For Others']).forEach(c => sorter.labels.has(c) && add(c, { c })); }
     if (chips.length > 4) chips.length = 4;
     if (!v.amountOpen) return { q, chips };
   }
@@ -208,9 +208,16 @@ function paint() {
   $('setup').hidden = !!sorter; $('ask').hidden = !open.length || !sorter;
   if (sorter) {
     $('askTitle').textContent = open.length === 1 ? '1 line needs an answer' : `${open.length} lines need an answer` + (open.length > 3 ? ', 3 at a time' : '');
-    $('cards').innerHTML = [...open].sort((a, b) => (b.e.o || 0) - (a.e.o || 0)).slice(0, 3).map(({ id, e, v }) => {
+    // lines with the same words are asked about once, because the answer places them all
+    const cards = [], alike = new Map();
+    for (const x of [...open].sort((a, b) => (b.e.o || 0) - (a.e.o || 0))) {
+      const k = x.v.placeOpen && !x.v.amountOpen && worthKeeping(x.v, x.v.p.category || 'any') ? `${x.v.line.inflow} ${keyOf(x.v)}` : null;
+      if (k && alike.has(k)) { alike.get(k).more++; continue; }
+      const card = { ...x, more: 0 }; if (k) alike.set(k, card); cards.push(card);
+    }
+    $('cards').innerHTML = cards.slice(0, 3).map(({ id, e, v, more }) => {
       const { q, chips, amount } = question(e, v);
-      return `<div class="q" data-id="${esc(id)}"><div class="what"><span>${esc(e.t)}</span><span class="rm">${+e.d.slice(8)} ${monthName(e.d.slice(0, 7)).slice(0, 3)}</span></div><p>${esc(q)}</p><div class="chips">`
+      return `<div class="q" data-id="${esc(id)}"><div class="what"><span>${esc(e.t)}</span><span class="rm">${+e.d.slice(8)} ${monthName(e.d.slice(0, 7)).slice(0, 3)}</span></div><p>${esc(q)}${more ? ` Your answer also covers ${more} more like it.` : ''}</p><div class="chips">`
         + chips.map(c => `<button type="button" data-how="${esc(JSON.stringify(c.how))}">${esc(c.text)}</button>`).join('')
         + `<button type="button" class="quiet" data-more>${amount && !v.placeOpen ? 'Type the amount' : 'Something else'}</button></div></div>`;
     }).join('');
