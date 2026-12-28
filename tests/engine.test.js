@@ -19,4 +19,17 @@ const es = [{ t: 'lunch 10' }, { t: 'kayak 40', c: 'Holiday' }, { t: 'lunch 45 y
 const out = E.exportMonth(es, '2026-12', S, S), back = E.parseNotes(out.text);
 same([out.lines, out.open, out.bad, back.length], [7, 0, 0, 7]);
 back.forEach((ln, i) => { const p = S.classify(ln, '2026-12'), v = E.look(es[i], S); same([ln.day, v.counted ? p.category : null, v.counted ? ln.amount : null], [+es[i].d.slice(8), v.counted ? v.category : null, v.counted ? v.amount : null]); });
+// review of 28 Dec 2026: marks for every row come back sure, odd amounts are asked, open lines are never booked quietly
+const F = new E.Sorter(pack, true);
+for (const c of F.rows) same(E.exportMonth([{ d: '2026-12-05', o: 1, t: 'zorbo 12', c }], '2026-12', S, F).bad, 0);
+for (const t of ['groceries 100 less 10%', 'rent 1000 (10% off)', 'lunch 5 10 = 999', 'toll 1+' + '9'.repeat(310), 'lunch 1000000000000000000k', '15 chicken 2']) {
+  same(see(t)[2], true);
+  const x = E.exportMonth([{ d: '2026-12-05', o: 1, t }], '2026-12', S, F), [ln] = E.parseNotes(x.text);
+  same([x.bad, ln.day, F.classify(ln, '2026-12').confidence === 'high'], [0, 5, false]);
+}
+same(see('lunch 5, coffee 3 = 8')[2], false);
+same(see(E.clean('lunch 1000yen'), { r: 0.03 }), ['Food', 30, false]);
+same(see('hotel 500000 idr', { r: 0.0000003 }), ['Holiday', 0.15, false]);
+same(see('lunch 10', { c: 'No such row' }), ['Food', 10, false]);
+same(E.parseNotes('1226E\n\n1\nbreakfast 8\n\n2 lunch\ncoffee 5', true).map(l => [l.day, l.amount]), [[1, 8], [2, null], [2, 5]]);
 console.log('all good');

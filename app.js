@@ -12,9 +12,16 @@ const today = () => iso(new Date());
 const shift = (s, n) => { const d = dateOf(s); d.setDate(d.getDate() + n); return iso(d); };
 const shiftMonth = (m, n) => iso(new Date(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)).slice(0, 7);
 const monthName = m => NAMES[+m.slice(5) - 1];
-const parseMoney = s => { const t = s.replace(/,/g, '').replace(/^\s*RM\s*/i, '').trim(); if (!t) return null; try { const v = Engine.money(Engine.calc(t)); return v >= 0 ? v : NaN; } catch { return NaN; } };
+const parseMoney = s => { const t = s.replace(/,/g, '').replace(/^\s*RM\s*/i, '').trim(); if (!t) return null; try { const v = Engine.money(Engine.calc(t)); return v >= 0 && v < 1e9 ? v : NaN; } catch { return NaN; } };
 
-const VERSION = '1.2';
+// ringgit for 1 yuan: a plain number or a sum like 1/3
+const parseRate = s => { const t = s.trim(); if (!t) return null; try { if (t.includes(',')) return NaN; const x = Engine.calc(t), v = Number((Number(x.n) / Number(x.d)).toPrecision(10)); return goodRate(v) ? v : NaN; } catch { return NaN; } };
+const goodRate = r => typeof r === 'number' && r >= 1e-9 && r <= 1e6;
+const goodDay = s => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(s) && iso(dateOf(s)) === s;
+const goodMonth = s => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+const plain = x => !!x && typeof x === 'object' && !Array.isArray(x);
+
+const VERSION = '1.3';
 const LEFT_OUT = '-';
 let view = 'lines', month = today().slice(0, 7), day = null, dayPickedAt = 0;   // day null: today
 let base = null, sorter = null, problem = '';
@@ -23,22 +30,52 @@ let lastAdded = null, sheetId = null, splitting = false, touched = {};
 // ---------------------------------------------------------------- keeping things on this device
 // cf.lines.2026-12 { id: line }, cf.rules, cf.learned { path: answer }, cf.rates { yuan: 0.6 }, cf.sent { month: { at, mark } }, cf.backup { at }
 const store = {
+  last: new Map(),                                                             // what this window last read or wrote, to notice another window
+  elsewhere() { try { return [...this.last].some(([k, raw]) => k !== 'cf.draft' && localStorage.getItem(k) !== raw); } catch { return false; } },
   get(k) {
     let raw = null;
-    try { raw = localStorage.getItem(k); return raw === null ? null : JSON.parse(raw); }
-    catch { try { if (raw !== null) localStorage.setItem(`${k}.unreadable`, raw); } catch {} return null; }       // never overwrite what could not be read
+    try { raw = localStorage.getItem(k); this.last.set(k, raw); return raw === null ? null : JSON.parse(raw); }
+    catch { this.aside(k); return null; }
   },
+  aside(k) { try { const raw = localStorage.getItem(k); if (raw !== null) localStorage.setItem(`${k}.unreadable`, raw); } catch {} },       // never overwrite what could not be read
   set(k, v) {
-    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    try { const raw = JSON.stringify(v); localStorage.setItem(k, raw); this.last.set(k, raw); return true; }
     catch { problem = 'This device would not save that. Free some space, then save a backup before you close the app.'; return false; }
   },
   keys() { try { return Object.keys(localStorage); } catch { return []; } },
 };
 const months = new Map();                                                      // month -> Map of id -> line, read once
-const linesOf = m => { if (!months.has(m)) months.set(m, new Map(Object.entries(store.get(`cf.lines.${m}`) || {}))); return months.get(m); };
+const linesOf = m => {
+  if (!months.has(m)) {
+    const all = Object.entries(store.get(`cf.lines.${m}`) || {}), good = all.map(([id, e]) => [id, goodLine(e)]).filter(([, e]) => e);
+    if (good.length < all.length) store.aside(`cf.lines.${m}`);
+    months.set(m, new Map(good));
+  }
+  return months.get(m);
+};
 const savedMonths = () => [...new Set([...store.keys().map(k => /^cf\.lines\.(\d{4}-\d{2})$/.exec(k)?.[1]).filter(Boolean), ...months.keys()])].sort();
-let pack = store.get('cf.rules'), rates = store.get('cf.rates') || {}, sent = store.get('cf.sent') || {};
-let learned = new Map(Object.entries(store.get('cf.learned') || {}));
+let pack = null, rates = {}, sent = {}, learned = new Map();
+// Only what can be read back safely is used, so one damaged value can't stop the app
+const goodRates = x => Object.fromEntries(Object.entries(plain(x) ? x : {}).map(([k, r]) => [k, typeof r === 'string' ? Number(r) : r]).filter(([, r]) => goodRate(r)));
+const goodSent = x => Object.fromEntries(Object.entries(plain(x) ? x : {}).filter(([m, v]) => goodMonth(m) && plain(v) && goodDay(v.at)).map(([m, v]) => [m, { at: v.at, mark: String(v.mark) }]));
+const goodLessons = x => new Map(Object.entries(plain(x) ? x : {}).filter(([p, v]) => /^learned\/(in|out)\../.test(p) && plain(v) && typeof v.k === 'string' && typeof v.c === 'string' && goodMonth(v.m))
+  .map(([p, v]) => { const was = Array.isArray(v.was) ? v.was.filter(w => plain(w) && goodMonth(w.m) && typeof w.c === 'string').map(({ m, c }) => ({ m, c })) : []; return [p, { k: v.k, s: v.s === 'in' ? 'in' : 'out', m: v.m, c: v.c, ...(was.length ? { was } : {}) }]; }));
+const ROWS = ['income', 'investments', 'fixed', 'variable', 'irregular', 'other_income', 'receivables'];
+function packTrouble(p) {
+  const words = x => Array.isArray(x) && x.every(w => typeof w === 'string'), dict = x => x === undefined || plain(x) && words(Object.values(x));
+  if (!plain(p) || !plain(p.categories) || !Array.isArray(p.rules)) return true;
+  if (!ROWS.every(g => words(p.categories[g])) || !Object.values(p.categories).every(words) || !dict(p.tags) || !dict(p.typos)) return true;
+  if (!p.rules.every(r => plain(r) && plain(r.match) && Number.isFinite(r.priority) && Object.values(r.match).every(t => typeof t === 'string' || words(t)) && (!r.ask || Array.isArray(r.chips) && r.chips.every(Array.isArray)))) return true;
+  if (p.history !== undefined && !(Array.isArray(p.history) && p.history.every(h => words(h) && h.length === 4))) return true;
+  try { const s = new Engine.Sorter(p); s.classify(Engine.parseLine('lunch 10'), '2026-01'); s.similar('lunch', false); return false; } catch { return true; }
+}
+const fresh = () => { if (store.elsewhere()) readAll(); };
+function readAll() {
+  months.clear(); base = null;
+  const p = store.get('cf.rules'); pack = p && !packTrouble(p) ? p : null;
+  learned = goodLessons(store.get('cf.learned')); rates = goodRates(store.get('cf.rates')); sent = goodSent(store.get('cf.sent'));
+  buildSorter();
+}
 const pathOf = (id, e) => `${e.d.slice(0, 7)}/${id}`;
 
 function current(path) {
@@ -46,6 +83,7 @@ function current(path) {
   return linesOf(path.slice(0, 7)).get(path.slice(8)) || null;
 }
 function put(ops) {                                                            // [[path, document | null]]
+  fresh();
   const touchedMonths = new Set(); let taught = false;
   problem = '';
   for (const [path, data] of ops) {
@@ -63,6 +101,7 @@ function put(ops) {                                                            /
   return ok;
 }
 function change(ops, words) {
+  fresh();
   const back = ops.map(([p]) => [p, current(p)]);
   if (put(ops) && words) toast(words, () => put(back));
 }
@@ -73,12 +112,12 @@ function toast(words, undo) {
   t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 7000);
 }
 function buildSorter() {
-  if (!pack) return;
-  base ||= new Engine.Sorter(pack);
+  if (!pack) { sorter = null; return; }
+  base ||= new Engine.Sorter(pack, true);
   sorter = new Engine.Sorter(pack);
   for (const x of learned.values()) {
-    const id = `${x.s} ${x.k}`, kept = (sorter.history.get(id) || []).filter(([m]) => m < x.m);        // what was taught here wins over an older placement
-    sorter.history.set(id, kept); sorter.learn(x.k, x.s, x.m, x.c);
+    const all = lessonsOf(x), id = `${x.s} ${x.k}`, kept = (sorter.history.get(id) || []).filter(([m]) => m < all[0].m);        // what was taught here wins over an older placement
+    sorter.history.set(id, kept); for (const l of all) if (sorter.rows.has(l.c)) sorter.learn(x.k, x.s, l.m, l.c);
   }
 }
 
@@ -102,12 +141,15 @@ const markOf = m => { const t = entries(m).map(({ id, e, v }) => [id, e.d, e.t, 
 const changedSince = m => !!(sorter && sent[m] && sent[m].mark !== markOf(m));
 const markSent = m => { sent = { ...sent, [m]: { at: today(), mark: markOf(m) } }; store.set('cf.sent', sent); };
 const keyOf = v => sorter.words(v.line.text);
+// One word can be taught again later. Each answer counts from its own month, so months before it stay as they were.
+const lessonsOf = x => x ? [...(x.was || []), { m: x.m, c: x.c }].sort((a, b) => a.m < b.m ? -1 : a.m > b.m ? 1 : 0) : [];
+const taughtBy = (path, m) => lessonsOf(learned.get(path)).filter(l => l.m <= m).pop();
 const learnPath = (sign, key) => `learned/${sign}.${key.replace(/ /g, '_')}`;
 
 // Is this answer about the words (keep it for next time) or about this one line?
-function worthKeeping(v, cat) {
+function worthKeeping(v, cat, m) {
   if (!sorter || !cat || cat === 'Unknown' || cat === Engine.OWED || !keyOf(v)) return false;
-  const p = v.p, known = learned.get(learnPath(Engine.INFLOW.has(cat) ? 'in' : 'out', keyOf(v)));
+  const p = v.p, known = taughtBy(learnPath(Engine.INFLOW.has(cat) ? 'in' : 'out', keyOf(v)), m);
   if (known) return known.c !== cat;
   if (p.rule?.always_ask) return false;
   if (p.category === null) return true;
@@ -115,19 +157,22 @@ function worthKeeping(v, cat) {
   return p.wordsConfidence !== 'high';
 }
 function lesson(v, cat, date) {
-  const s = Engine.INFLOW.has(cat) ? 'in' : 'out', k = keyOf(v);
-  return [learnPath(s, k), { k, s, m: date.slice(0, 7), c: cat }];
+  const s = Engine.INFLOW.has(cat) ? 'in' : 'out', k = keyOf(v), path = learnPath(s, k), m = date.slice(0, 7);
+  const all = [...lessonsOf(learned.get(path)).filter(l => l.m !== m), { m, c: cat }].sort((a, b) => a.m < b.m ? -1 : 1), last = all.pop();
+  return [path, { k, s, ...last, ...(all.length ? { was: all } : {}) }];
 }
 const bare = v => Engine.plainWords(v.line.text);
 
 function settle(id, how) {
+  fresh();
+  if (!find(id)) return paint();
   const { e, v } = find(id), next = { ...e };
   if (how.n) { next.n = 1; delete next.c; } else if (how.c) { next.c = how.c; delete next.n; }
   if (how.a !== undefined) next.a = how.a;
   if (how.r !== undefined) next.r = how.r;
   const ops = [[pathOf(id, e), next]];
   let words = how.n ? 'Left out of the count' : how.c ? `Goes to ${how.c}` : 'Amount settled';
-  if (how.c && worthKeeping(v, how.c)) { ops.push(lesson(v, how.c, e.d)); words = `“${bare(v)}” goes to ${how.c} from now on`; }
+  if (how.c && worthKeeping(v, how.c, e.d.slice(0, 7))) { const l = lesson(v, how.c, e.d); ops.push(l); words = `“${bare(v)}” goes to ${how.c} ` + (l[1].m > e.d.slice(0, 7) ? `in ${monthName(e.d.slice(0, 7))}` : 'from now on'); }
   change(ops, words);
 }
 
@@ -139,7 +184,7 @@ function question(e, v) {
     const near = () => sorter.similar(e.t, v.line.inflow).filter(c => sorter.labels.has(c)).forEach(c => add(c, { c }));
     const guess = p.category;
     if (!sorter) return { q: '', chips };
-    if (p.rule?.ask && (p.why === 'always' || p.why === 'confirm')) { q = p.rule.ask; p.rule.chips.forEach(([t, c]) => add(t, c ? { c } : { n: 1 })); }
+    if (p.rule?.ask && (p.why === 'always' || p.why === 'confirm')) { q = p.rule.ask; (p.rule.chips || []).forEach(([t, c]) => add(t, c ? { c } : { n: 1 })); }
     else if (p.why === 'stranger') { q = `Is “${p.strangers.join(' ')}” a person or something you bought?`; add('A person: For Others', { c: 'For Others' }); add(`Bought: ${guess}`, { c: guess }); }
     else if (p.why === 'disagree') { q = 'It fits two rows. Which one?'; p.options.forEach(c => add(c, { c })); }
     else if (p.why === 'moneyin') { q = `Money in, but it reads like ${p.row}. Which is it?`; add(guess, { c: guess }); if (p.row !== guess) add(`I paid: ${p.row}`, { c: p.row }); }
@@ -155,7 +200,7 @@ function question(e, v) {
     if (v.line.amount === null) q = 'How much was it?';
     else if (f) {
       q = `How many ringgit was ${/[a-z]/.test(f) ? `${rm(v.line.amount)} ${f}` : f + rm(v.line.amount)}?`;
-      if (rate && v.line.problems.length === 1) add(`RM ${rm(Engine.look({ ...e, r: rate }, sorter).amount)}, at ${rate}`, { r: rate });
+      if (rate && v.line.problems.length === 1) add(`RM ${rm(Engine.look({ ...e, r: rate }, sorter).amount)}, at ${Engine.dec(rate)}`, { r: rate });
     } else { q = why(v.line); add(`RM ${rm(v.line.amount)} is right`, { a: v.line.amount }); }
   } else if (v.amountOpen) q += v.line.amount === null ? ' It also has no amount.' : ' The amount needs a look too.';
   return { q, chips, amount: true };
@@ -197,10 +242,11 @@ function paintStatus() {
   $('status').hidden = !words; $('status').textContent = words; $('status').disabled = !to;
   $('status').onclick = () => { if (!to) return; go(to); view = 'month'; paint(); if (!late.length) $('backup').scrollIntoView({ block: 'center' }); };
 }
+const lastMonth = () => [shiftMonth(today().slice(0, 7), 1), ...savedMonths().filter(m => linesOf(m).size)].sort().pop();
 function paint() {
   const all = entries(), open = all.filter(x => x.v.open), now = today().slice(0, 7);
   $('title').textContent = monthName(month) + (month.slice(0, 4) === now.slice(0, 4) ? '' : ' ' + month.slice(0, 4));
-  $('next').disabled = month >= shiftMonth(now, 1);
+  $('next').disabled = month >= lastMonth();
   $('tabLines').setAttribute('aria-pressed', view === 'lines'); $('tabMonth').setAttribute('aria-pressed', view === 'month');
   $('lines').hidden = view !== 'lines'; $('month').hidden = view !== 'month';
   paintDay(); paintPreview(); paintStatus();
@@ -211,7 +257,7 @@ function paint() {
     // lines with the same words are asked about once, because the answer places them all
     const cards = [], alike = new Map();
     for (const x of [...open].sort((a, b) => (b.e.o || 0) - (a.e.o || 0))) {
-      const k = x.v.placeOpen && !x.v.amountOpen && worthKeeping(x.v, x.v.p.category || 'any') ? `${x.v.line.inflow} ${keyOf(x.v)}` : null;
+      const k = x.v.placeOpen && !x.v.amountOpen && worthKeeping(x.v, x.v.p.category || 'any', month) ? `${x.v.line.inflow} ${keyOf(x.v)}` : null;
       if (k && alike.has(k)) { alike.get(k).more++; continue; }
       const card = { ...x, more: 0 }; if (k) alike.set(k, card); cards.push(card);
     }
@@ -243,6 +289,7 @@ function paintMonth(all, open) {
   $('backupNote').textContent = (b.at ? `Last backup: ${dayShort(b.at)}.` : 'No backup yet.') + ' Your lines are only on this device, so save one to iCloud Drive now and then.';
   if (!$('copyNote').dataset.done) $('copyNote').textContent = !all.length ? 'There is nothing to copy yet.'
     : `${all.length} ${all.length === 1 ? 'line' : 'lines'}. ` + (open.length ? `${open.length} still ${open.length === 1 ? 'needs' : 'need'} an answer, and Claude Code will ask about ${open.length === 1 ? 'it' : 'them'}. ` : '') + `Copy it, then type /month ${monthName(month)} in Claude Code on your MacBook. If the MacBook doesn’t pick up the copy, send the file with AirDrop.`;
+  if ($('seen').open) $('copied').value = sorter ? monthText().text : '';
   if (!sorter) { $('cats').innerHTML = ''; return; }
   const top = Math.max(1, ...tot.values()), groups = {};
   for (const [g, labels] of Object.entries(sorter.groups)) for (const c of labels) if (tot.has(c)) (groups[Engine.INFLOW.has(c) ? 'Money in' : GROUPS[g]] ||= []).push([c, tot.get(c)]);
@@ -295,10 +342,12 @@ function options(first, chosen) {
   return opt('', first) + ['variable', 'irregular', 'fixed', 'receivables', 'other_income', 'investments'].map(g =>
     `<optgroup label="${names[g]}">${[...(g === 'other_income' ? ['Variable Allowance'] : []), ...sorter.groups[g]].map(c => opt(c, c)).join('')}</optgroup>`).join('') + opt(LEFT_OUT, 'Don’t count this line');
 }
+let sheetWas = '', sheetRead = '';
+const readOf = t => { const l = Engine.parseLine(Engine.clean(t)); return `${l.amount} ${l.foreign}`; };        // the money in the words
 function openSheet(id, amount) {
   const x = find(id); if (!x) return;
-  sheetId = id; splitting = false; touched = {};
-  $('sText').value = x.e.t; $('sDay').value = x.e.d; $('sRate').value = x.e.r ?? ''; $('sheetNote').textContent = '';
+  sheetId = id; sheetWas = JSON.stringify(x.e); sheetRead = readOf(x.e.t); splitting = false; touched = {};
+  $('sText').value = x.e.t; $('sDay').value = x.e.d; $('sRate').value = x.e.r ? Engine.dec(x.e.r) : ''; $('sheetNote').textContent = '';
   $('pAmount').value = ''; $('pCat').innerHTML = options('Choose a row', '');
   sheetFill(x.e.c || (x.e.n ? LEFT_OUT : ''));
   if (!$('sheet').open) $('sheet').showModal();
@@ -309,8 +358,8 @@ function openSheet(id, amount) {
 function sheetLine() {
   const old = find(sheetId)?.e || {}, t = Engine.clean($('sText').value), same = t === old.t;
   const auto = { d: $('sDay').value || old.d || today(), t, o: old.o || Date.now() };
-  const r = parseFloat($('sRate').value); if (r > 0 && Engine.parseLine(t).foreign) auto.r = r;
-  return { old, same, auto, v: Engine.look(auto, sorter) };
+  const r = parseRate($('sRate').value); if (r > 0 && Engine.parseLine(t).foreign) auto.r = r;
+  return { old, same: same || readOf(t) === readOf(old.t || ''), auto, v: Engine.look(auto, sorter) };        // same: the money in the words has not changed
 }
 function sheetFill(cat) {
   const { old, same, auto, v } = sheetLine();
@@ -319,16 +368,16 @@ function sheetFill(cat) {
   $('rateBox').hidden = !v.line.foreign;
   if (v.line.foreign) {
     $('rateLabel').textContent = `Ringgit for 1 ${unit(v.line.foreign)}`;
-    if (!touched.rate && !auto.r && rates[unit(v.line.foreign)] && !$('sRate').value) { $('sRate').value = rates[unit(v.line.foreign)]; return sheetFill(chosen); }
+    if (!touched.rate && !auto.r && rates[unit(v.line.foreign)] && !$('sRate').value) { $('sRate').value = Engine.dec(rates[unit(v.line.foreign)]); return sheetFill(chosen); }
   }
   if (!touched.amount) $('sAmount').value = same && old.a !== undefined ? old.a.toFixed(2) : v.amount === null || (v.line.foreign && !auto.r) ? '' : v.amount.toFixed(2);
   const keep = chosen && chosen !== LEFT_OUT && !splitting && keyOf(v);
   $('keepBox').hidden = !keep;
-  if (keep) { $('keepText').textContent = `Always put “${bare(v)}” in ${chosen}`; if (!touched.keep) $('sKeep').checked = chosen !== old.c && worthKeeping(v, chosen); }
+  if (keep) { $('keepText').textContent = `Always put “${bare(v)}” in ${chosen}`; if (!touched.keep) $('sKeep').checked = chosen !== old.c && worthKeeping(v, chosen, auto.d.slice(0, 7)); }
   $('splitBox').hidden = !splitting; $('sSplit').hidden = splitting;
   if (splitting) { const a = parseMoney($('sAmount').value), b = parseMoney($('pAmount').value); $('splitNote').textContent = a && b && b < a ? `The first part becomes RM ${rm(a - b)}.` : 'The first part is what is left of the amount above.'; }
 }
-$('sText').oninput = () => { delete touched.amount; sheetFill(touched.cat ? undefined : ''); };
+$('sText').oninput = () => { const now = readOf($('sText').value); if (now !== sheetRead) { sheetRead = now; delete touched.amount; } sheetFill(); };        // the row and the amount stay, unless the money in the words changes
 $('sCat').onchange = () => { touched.cat = 1; sheetFill(); };
 $('sRate').oninput = () => { touched.rate = 1; delete touched.amount; sheetFill(); };
 $('sAmount').oninput = () => { touched.amount = 1; sheetFill(); };
@@ -337,14 +386,17 @@ $('sKeep').onchange = () => { touched.keep = 1; };
 $('sSplit').onclick = () => { splitting = true; sheetFill(); $('pAmount').focus(); };
 $('sCancel').onclick = () => $('sheet').close();
 $('sheet').onclose = () => { sheetId = null; };
-$('sDelete').onclick = () => { const x = find(sheetId); $('sheet').close(); if (x) change([[pathOf(x.id, x.e), null]], `Deleted “${x.e.t}”`); };
+$('sDelete').onclick = () => { fresh(); const x = find(sheetId); $('sheet').close(); if (x) change([[pathOf(x.id, x.e), null]], `Deleted “${x.e.t}”`); };
 $('form').onsubmit = ev => {
   ev.preventDefault();
   const x = find(sheetId), stop = t => { $('sheetNote').textContent = t; };
   if (!x) { $('sheet').close(); return; }
+  fresh();
+  if (JSON.stringify(find(sheetId)?.e) !== sheetWas) return stop('This line was changed in another window. Cancel and open it again.');
   const { old, auto, v } = sheetLine(), cat = $('sCat').value, typed = parseMoney($('sAmount').value);
   if (!auto.t) return stop('The line is empty. Delete it if you don’t need it.');
   if (Number.isNaN(typed)) return stop('Type the amount as a number, like 12.50.');
+  if (v.line.foreign && Number.isNaN(parseRate($('sRate').value))) return stop('Type the rate as a number, like 0.6012.');
   const e = { ...auto }; let extra = null;
   if (cat === LEFT_OUT) e.n = 1; else if (cat) e.c = cat;
   if (typed !== null && (v.amount === null || Math.abs(typed - v.amount) > 0.004 || (v.amountOpen && !(v.line.foreign && !auto.r)) || (v.line.foreign && !auto.r))) e.a = typed;
@@ -368,9 +420,10 @@ $('form').onsubmit = ev => {
 
 // ---------------------------------------------------------------- the month, out and in
 const monthText = () => Engine.exportMonth(entries().map(i => i.e), month, sorter, base);
+const doubt = x => x.bad ? ` ${x.bad} ${x.bad === 1 ? 'line' : 'lines'} may be read differently there, so check the summary it shows you.` : '';
 const say = t => { $('copyNote').dataset.done = 1; $('copyNote').textContent = t; };
 $('copy').onclick = () => {
-  const x = monthText(), m = month, tail = x.open ? ` ${x.open} still open, so Claude Code will ask.` : '';
+  const x = monthText(), m = month, tail = (x.open ? ` ${x.open} still open, so Claude Code will ask.` : '') + doubt(x);
   $('copied').value = x.text;
   const failed = () => { $('seen').open = true; $('copied').focus(); $('copied').select(); say('The copy was blocked here. Select the text below and copy it yourself.'); };
   try { navigator.clipboard.writeText(x.text).then(() => { markSent(m); paint(); say(`Copied ${x.lines} ${x.lines === 1 ? 'line' : 'lines'}. Now type /month ${monthName(m)} in Claude Code on your MacBook.${tail}`); }, failed); } catch { failed(); }
@@ -384,7 +437,7 @@ async function hand(name, text, type) {
   return true;
 }
 $('file').onclick = async () => {
-  const m = month; if (await hand(`${m}.txt`, monthText().text, 'text/plain')) { markSent(m); paint(); say(`Sent as ${m}.txt. In Claude Code, type /month ${monthName(m)} and say where the file is.`); }
+  const m = month, x = monthText(); if (await hand(`${m}.txt`, x.text, 'text/plain')) { markSent(m); paint(); say(`Sent as ${m}.txt. In Claude Code, type /month ${monthName(m)} and say where the file is.${doubt(x)}`); }
 };
 $('seen').ontoggle = () => { if ($('seen').open && sorter) $('copied').value = monthText().text; };
 
@@ -394,35 +447,36 @@ $('backup').onclick = async () => {
   if (!await hand(`Cash flow backup ${today()}.json`, JSON.stringify(all), 'application/json')) return;
   const b = store.get('cf.backup') || {}; store.set('cf.backup', { at: today(), since: b.since > at ? b.since : 0 }); paint();
 };
-const plain = x => x && typeof x === 'object' && !Array.isArray(x);
 function goodLine(e) {
-  if (!plain(e) || !/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(e.d) || iso(dateOf(e.d)) !== e.d || typeof e.t !== 'string' || !Engine.clean(e.t)) return null;
-  const out = { d: e.d, t: Engine.clean(e.t).slice(0, 400), o: Number.isFinite(e.o) ? e.o : 0 };
-  if (typeof e.c === 'string') out.c = e.c; else if (e.n) out.n = 1;
-  if (Number.isFinite(e.a) && e.a >= 0) out.a = e.a;
-  if (Number.isFinite(e.r) && e.r > 0) out.r = e.r;
+  if (!plain(e) || !goodDay(e.d) || typeof e.t !== 'string' || e.t.length > 5000 || !Engine.clean(e.t)) return null;
+  const out = { d: e.d, t: Engine.clean(e.t), o: Number.isFinite(e.o) ? e.o : 0 };
+  if (typeof e.c === 'string' && e.c) out.c = e.c; else if (e.n) out.n = 1;
+  if (Number.isFinite(e.a) && e.a >= 0 && e.a < 1e9) out.a = e.a;
+  if (goodRate(e.r)) out.r = e.r;
   return out;
 }
 function bringIn(text) {
+  fresh();
   let x; try { x = JSON.parse(text); } catch { return 'That file isn’t a backup or a rules file from this app.'; }
   if (!plain(x) || x.app !== 'cash-flow') return 'That file isn’t a backup or a rules file from this app.';
   const told = [];
   if (x.rules) {
-    try { const s = new Engine.Sorter(x.rules); s.classify(Engine.parseLine('lunch 10'), '2026-01'); s.similar('lunch', false); } catch { return 'The sorting rules in that file can’t be read, so nothing was changed.'; }
+    if (packTrouble(x.rules)) return 'The sorting rules in that file can’t be read, so nothing was changed.';
     if (!store.set('cf.rules', x.rules)) return problem;
     pack = x.rules; base = null; told.push('sorting rules loaded');
   }
-  if (plain(x.learned)) { for (const [p, v] of Object.entries(x.learned)) if (/^learned\/(in|out)\./.test(p) && plain(v) && typeof v.k === 'string' && typeof v.c === 'string' && /^\d{4}-\d{2}$/.test(v.m) && !learned.has(p)) learned.set(p, { k: v.k, s: v.s === 'in' ? 'in' : 'out', m: v.m, c: v.c }); store.set('cf.learned', Object.fromEntries(learned)); }
-  if (plain(x.rates)) { for (const [k, r] of Object.entries(x.rates)) if (r > 0 && !rates[k]) rates[k] = +r; store.set('cf.rates', rates); }
-  if (plain(x.sent)) { for (const [m, v] of Object.entries(x.sent)) if (/^\d{4}-\d{2}$/.test(m) && plain(v) && /^\d{4}-\d{2}-\d{2}$/.test(v.at) && !sent[m]) sent[m] = { at: v.at, mark: String(v.mark) }; store.set('cf.sent', sent); }
+  for (const [p, v] of goodLessons(x.learned)) if (!learned.has(p)) learned.set(p, v);
+  rates = { ...goodRates(x.rates), ...rates }; sent = { ...goodSent(x.sent), ...sent };
+  if (!store.set('cf.learned', Object.fromEntries(learned)) || !store.set('cf.rates', rates) || !store.set('cf.sent', sent)) return problem;
   buildSorter();
-  const ops = [];
+  const ops = [], ids = new Set(savedMonths().flatMap(m => [...linesOf(m).keys()])); let known = 0, broken = 0;        // a line that was moved to another month is still here
   if (plain(x.months)) for (const lines of Object.values(x.months)) if (plain(lines)) for (const [id, raw] of Object.entries(lines)) {
     const e = goodLine(raw);
-    if (e && /^[\w-]{1,60}$/.test(id) && !current(pathOf(id, e))) ops.push([pathOf(id, e), e]);
+    if (!e || !/^[\w-]{1,60}$/.test(id)) broken++; else if (ids.has(id)) known++; else { ids.add(id); ops.push([pathOf(id, e), e]); }
   }
-  if (ops.length) { put(ops); told.push(`${ops.length} ${ops.length === 1 ? 'line' : 'lines'} added`); }
-  else if (plain(x.months) && Object.keys(x.months).length) told.push('its lines are here already');
+  if (ops.length) { if (!put(ops)) return problem; told.push(`${ops.length} ${ops.length === 1 ? 'line' : 'lines'} added`); }
+  else if (known) told.push('its lines are here already');
+  if (broken) told.push(`${broken} damaged ${broken === 1 ? 'line' : 'lines'} left out`);
   if (!told.length) told.push('there was nothing new in it');
   paint();
   const t = told.join(', '); return t[0].toUpperCase() + t.slice(1);
@@ -433,10 +487,10 @@ for (const id of ['rulesFile', 'restore']) $(id).onchange = async ev => {
 };
 
 function readPaste() {
-  const text = $('paste').value, head = /^\s*(\d{2})(\d{2})[A-Za-z]\s*(?:[\r\n]|$)/.exec(text);
+  const text = $('paste').value.replace(Engine.HIDDEN, ''), head = /^\s*(\d{2})(\d{2})[A-Za-z]\s*(?:[\r\n]|$)/.exec(text);
   const m = head && +head[1] >= 1 && +head[1] <= 12 ? `20${head[2]}-${head[1]}` : month, last = +shift(shiftMonth(m, 1) + '-01', -1).slice(8);
-  const lines = text.trim() ? Engine.parseNotes(text) : [];
-  return { m, good: lines.filter(l => l.day && l.day <= last), lost: lines.filter(l => !l.day || l.day > last) };
+  const lines = text.trim() ? Engine.parseNotes(text, true) : [], fits = l => l.day && l.day <= last && l.text.length <= 5000;
+  return { m, good: lines.filter(fits), lost: lines.filter(l => !fits(l)) };
 }
 function paintPaste() {
   const { m, good, lost } = readPaste();
@@ -447,11 +501,13 @@ $('paste').oninput = paintPaste;
 $('bring').onclick = () => {
   const { m, good } = readPaste();
   if (!good.length) { paintPaste(); if (!$('paste').value.trim()) $('paste').focus(); return; }
+  fresh();
   go(m);
+  const same = e => `${e.d} ${Engine.clean(Engine.parseLine(e.t).text)}`;        // 'lunch f.o. 10' and 'lunch for others 10' are one line
   const started = Date.now(), have = new Map(), ops = []; let skipped = 0;
-  for (const { e } of entries()) have.set(e.d + e.t, (have.get(e.d + e.t) || 0) + 1);
+  for (const { e } of entries()) have.set(same(e), (have.get(same(e)) || 0) + 1);
   good.forEach((l, i) => {
-    const e = { d: `${m}-${String(l.day).padStart(2, '0')}`, t: Engine.clean(l.text), o: started + i }, k = e.d + e.t, n = have.get(k) || 0;
+    const e = { d: `${m}-${String(l.day).padStart(2, '0')}`, t: Engine.clean(l.text), o: started + i }, k = same(e), n = have.get(k) || 0;
     if (n) { have.set(k, n - 1); skipped++; return; }
     ops.push([pathOf(newId() + i, e), e]);
   });
@@ -464,19 +520,19 @@ $('bring').onclick = () => {
 let shownDay = today();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
+  fresh();
   if (day && Date.now() - dayPickedAt > 30 * 60000) day = null;                // back after a while: today again
   if (shownDay !== today()) { if (month === shownDay.slice(0, 7)) month = today().slice(0, 7); shownDay = today(); }
   paint();
 });
 addEventListener('storage', () => {                                            // the app is open twice on this device
-  months.clear(); pack = store.get('cf.rules'); base = null; learned = new Map(Object.entries(store.get('cf.learned') || {}));
-  rates = store.get('cf.rates') || {}; sent = store.get('cf.sent') || {}; buildSorter(); paint();
+  if (store.elsewhere()) { readAll(); paint(); }
 });
 $('version').textContent = `Version ${VERSION}`;
 if (navigator.standalone === false) { document.body.classList.add('install'); $('install').hidden = false; }      // iPhone browser: the icon has its own storage, so nothing is typed here
 else {
   $('line').value = store.get('cf.draft') || '';
-  buildSorter(); paint();
+  readAll(); paint();
   navigator.storage?.persist?.().catch(() => {});
 }
 navigator.serviceWorker?.register('sw.js').catch(() => {});

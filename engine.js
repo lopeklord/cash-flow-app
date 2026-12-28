@@ -126,7 +126,7 @@ const Engine = (() => {
     text = text.replace(/(?<![A-Za-z0-9.])(?:RM\s?)?(\d[\d,]*(?:\.\d+)?)[kK](?![A-Za-z0-9])/g, (_, n) => {
       ln.unsure = true;
       const v = mul(num(n.replace(/,/g, '')), num('1000'));
-      return String(Number(v.n) / Number(v.d));
+      return v.d === 1n ? v.n.toString() : String(Number(v.n) / Number(v.d));
     });
     text = text.replace(/(?<![A-Za-z0-9])(?:RM|MYR)\s?(?=\.?\d)/gi, '')
       .replace(/(?<=\d)(?=(?:rmb|cny|yuan|kuai|gbp|usd|sgd|eur|euros?|thb|baht|rm|myr)(?![A-Za-z]))/gi, ' ');
@@ -183,14 +183,16 @@ const Engine = (() => {
 
   // ---- a whole month of notes: "1126E", then a block per day that opens with the day number
   const HEADER = /^\d{4}[A-Za-z]$/, DAY = /^(\d{1,2})(?:\s+(\S.*))?$/;
-  function parseNotes(text) {
+  // openDays: the app also opens a day whose first line has no amount ("2 lunch"), unless a later day shows it was not one
+  function parseNotes(text, openDays = false) {
     const rows = text.replace(LRM, '').split(/\r\n|[\r\n\u2028\u2029]/).map(r => r.trim());
     const body = [...rows];
     while (body.length && (!body[0] || HEADER.test(body[0]))) body.shift();
     while (body.length && !body[body.length - 1]) body.pop();
     const hasBlank = body.some(r => !r), lines = [];
     let day = 0, prevBlank = true;
-    for (const s of rows) {
+    const startsLater = (i, d) => { for (let j = i + 1; j < rows.length; j++) { const m = !rows[j - 1] && DAY.exec(rows[j]); if (m && +m[1] >= 1 && +m[1] <= 31 && (m[2] === undefined || parseLine(m[2]).amount !== null)) return +m[1] > d; } return true; };
+    for (const [i, s] of rows.entries()) {
       if (!s) { prevBlank = true; continue; }
       if (day === 0 && !lines.length && HEADER.test(s)) { prevBlank = true; continue; }
       const m = DAY.exec(s), d = m ? +m[1] : 0;
@@ -198,7 +200,7 @@ const Engine = (() => {
       if (m && d >= 1 && d <= 31 && d > day && (prevBlank || !hasBlank)) {
         if (m[2] === undefined) { day = d; prevBlank = false; continue; }
         const cand = parseLine(m[2], d);
-        if (cand.amount !== null) { day = d; opened = true; lines.push(cand); }
+        if (cand.amount !== null || (openDays && prevBlank && (hasBlank || day === 0) && /[A-Za-z]/.test(m[2]) && startsLater(i, d))) { day = d; opened = true; lines.push(cand); }
       }
       if (!opened) {
         const ln = parseLine(s, day || null);
@@ -230,17 +232,19 @@ const Engine = (() => {
 
   // pack: { rules, tags, typos, categories, history: [[words, 'in'|'out', 'YYYY-MM', category], ...] }
   class Sorter {
-    constructor(pack) {
+    // folder: judge typos the way the connected finance folder does, which also knows the words in its 'book to' marks
+    constructor(pack, folder = false) {
       this.pack = pack;
       this.rules = pack.rules;
-      this.tags = pack.tags || {};
       this.typos = pack.typos || {};
       this.groups = pack.categories;
       this.labels = new Set(Object.values(pack.categories).flat());
+      this.rows = new Set(Object.entries(pack.categories).flatMap(([g, l]) => g === 'income' ? l.filter(c => c === 'Variable Allowance') : l));
+      this.tags = { ...(folder ? Object.fromEntries([...this.rows].map(c => ['book to ' + plainLabel(c), c])) : {}), ...pack.tags };
       this.ruleWords = new Set(STOP);
       for (const r of this.rules) for (const k of ['all', 'any', 'and_any', 'none', 'exact'])
         for (const term of [r.match[k] || []].flat()) term.split(' ').forEach(w => this.ruleWords.add(w));
-      for (const t of Object.keys(this.tags)) if (!t.startsWith('book to ')) t.split(' ').forEach(w => this.ruleWords.add(w));
+      for (const t of Object.keys(this.tags)) if (folder || !t.startsWith('book to ')) t.split(' ').forEach(w => this.ruleWords.add(w));
       this.history = new Map();
       this.firstSeen = new Map();
       for (const [key, sign, month, cat] of pack.history || []) this.learn(key, sign, month, cat);
@@ -370,15 +374,31 @@ const Engine = (() => {
 
   // ---- a line as the app shows it: the note, plus whatever was settled by hand
   // e = { d: '2026-12-26', t: 'lunch 10', c?: category, n?: 1 (not counted), a?: ringgit amount, r?: ringgit per foreign unit }
+  const MOST = 1e9;                                                             // more than this is a slip of the finger
+  const dec = r => { const s = String(r); return /e/i.test(s) ? Number(r).toFixed(15).replace(/0+$/, '') : s; };       // 3e-7 as 0.0000003
+  // what the finance folder would book without a word, but should be asked about
+  function doubts(line) {
+    const out = [], t = line.text, eq = t.indexOf('=');
+    if (/%/.test(t) && !line.problems.some(p => p.includes('percentage')) && (/%.*(?<![a-z])(?:off|less|disc|discount|diskaun)(?![a-z])/i.test(t) || /\d(?!\d*\.?\d*\s*%).*\d\s*%/.test(t))) out.push('a percentage on the line: give the final amount');
+    if (eq > 0 && line.amount !== null && !line.problems.length) {
+      const left = sums(tokens(t.slice(0, eq).replace(/\([^()]*[A-Za-z][^()]*\)/g, ' ; '))).filter(g => !isProgress(g));
+      if (left.length > 1) { let all = null; try { all = money(calc(left.map(g => g.expr).join('+'))); } catch {} if (all === null || Math.abs(all - line.amount) > 0.011) out.push('several amounts before the total'); }
+    }
+    return out;
+  }
   function look(e, sorter) {
     const month = e.d.slice(0, 7), line = parseLine(e.t, +e.d.slice(8));
+    if (line.amount !== null && !(line.amount < MOST)) { line.amount = null; line.expr = null; line.problems.push('no amount found'); }
+    line.problems.push(...doubts(line));
     const p = sorter ? sorter.classify(line, month, { upto: month }) : place(null, 'unmapped', { why: 'loading', guesses: [], text: norm(line.text) });
     const v = { line, p, category: p.category, counted: p.status === 'booked', amount: line.amount, placeOpen: false, amountOpen: false };
-    if (e.c !== undefined) { v.category = e.c; v.counted = true; }
+    const chosen = e.c !== undefined && (!sorter || sorter.rows.has(e.c));       // a row the workbook doesn't have is asked about again
+    if (chosen) { v.category = e.c; v.counted = true; }
     if (e.n) { v.category = null; v.counted = false; }
-    const settled = e.c !== undefined || !!e.n;
+    const settled = chosen || !!e.n;
     if (e.a !== undefined) v.amount = e.a;
-    else if (e.r !== undefined && line.expr && line.foreign) { try { v.amount = Math.abs(money(mul(calc(line.expr), num(String(e.r))))); } catch { v.amount = null; } }
+    else if (e.r !== undefined && line.expr && line.foreign) { try { v.amount = Math.abs(money(mul(calc(line.expr), num(dec(e.r))))); } catch { v.amount = null; } }
+    if (v.amount !== null && !(v.amount < MOST)) v.amount = null;
     v.amountOpen = v.counted && (v.amount === null || (e.a === undefined && !(e.r !== undefined && line.foreign && line.problems.length === 1) && line.problems.length > 0));
     v.placeOpen = !settled && v.counted && (p.wordsConfidence !== 'high' && p.confidence !== 'high' || p.guesses.length > 0 || line.unsure);
     v.open = v.placeOpen || v.amountOpen;
@@ -386,27 +406,30 @@ const Engine = (() => {
     return v;
   }
 
-  // tidy what was typed before it is kept: no hidden marks, no line breaks, and '.5lunch' gets its space
-  const clean = t => squash(t.replace(LRM, '').replace(/(^|[^\d])(\.\d+)(?=[A-Za-z])/g, '$1$2 '));
+  // tidy what was typed before it is kept: no hidden marks, no line breaks, and '.5lunch' and '1000yen' get their space
+  const HIDDEN = /[\u200b\u200e\u200f\u2060\ufeff]/g;
+  const clean = t => squash(t.replace(HIDDEN, '').replace(/(^|[^\d])(\.\d+)(?=[A-Za-z])/g, '$1$2 ').replace(/(?<=\d)(?=(?:renminbi|idr|rupiah|jpy|yen)(?![A-Za-z]))/gi, ' '));
 
   // ---- the month as notes for the finance folder
   const fix = n => String(Math.round(n * 100) / 100);
   const plainWords = text => norm(text).split(' ').filter(w => w && !['each', 'sorang', 'seorang'].includes(w)).join(' ') || 'line';
   function writeLine(e, v, plain) {
-    if (v.open) return /^\d{1,2}$/.test(e.t.trim()) ? [`RM${e.t.trim()}`] : [e.t];
+    if (v.open) { const t = /^\d{1,2}$/.test(e.t.trim()) ? `RM${e.t.trim()}` : e.t; return [t, `${t} ?`, `• ${t}`, `• ${t} ?`]; }   // '?' has the folder ask, '•' keeps a leading number from reading as a day
     const mark = v.counted ? `(book to ${plainLabel(v.category)})` : '(exclude from cash flow)', words = plainWords(v.line.text);
     const out = [e.t, `${e.t} ${mark}`];
-    if (e.r !== undefined && v.line.expr) { const sum = /^[\d.]+$/.test(v.line.expr) ? v.line.expr : `(${v.line.expr})`; out.push(`${words} ${sum}*${e.r}`, `${words} ${sum}*${e.r} ${mark}`); }
+    if (e.r !== undefined && v.line.expr) { const sum = /^[\d.]+$/.test(v.line.expr) ? v.line.expr : `(${v.line.expr})`; out.push(`${words} ${sum}*${dec(e.r)}`, `${words} ${sum}*${dec(e.r)} ${mark}`); }
     out.push(`${words} ${fix(v.amount ?? 0)} ${mark}`, `${v.counted ? 'line' : 'not counted'} ${fix(v.amount ?? 0)} ${mark}`);
     return plain ? out.slice(plain) : out;
   }
   const agrees = (line, p, v) => (v.counted ? p.confidence === 'high' && p.status === 'booked' && p.category === v.category && line.amount !== null && Math.abs(line.amount - v.amount) < 0.005 : p.status === 'not_booked');
+  // a line that is still open has to be asked about in the folder too, never booked quietly
+  const asked = p => p.confidence !== 'high' && p.status === 'booked';
   // base: a Sorter with the folder's own rules only, so a line the app learned to place by itself still gets its mark
   function exportMonth(entries, month, sorter, base) {
     const items = entries.map(e => ({ e, v: look(e, sorter) })).sort((a, b) => a.e.d < b.e.d ? -1 : a.e.d > b.e.d ? 1 : (a.e.o || 0) - (b.e.o || 0));
     for (const it of items) {
       it.options = writeLine(it.e, it.v);
-      it.at = it.v.open ? 0 : it.options.findIndex(t => { const ln = parseLine(t, 1); return agrees(ln, base.classify(ln, month), it.v); });
+      it.at = it.options.findIndex(t => { const ln = parseLine(t, 1), p = base.classify(ln, month); return it.v.open ? asked(p) : agrees(ln, p, it.v); });
       if (it.at < 0) it.at = it.options.length - 1;
     }
     const head = month.slice(5) + month.slice(2, 4) + 'E';
@@ -423,7 +446,8 @@ const Engine = (() => {
       bad = back.length === items.length ? items.filter((it, i) => {
         const ln = back[i];
         if (ln.day !== +it.e.d.slice(8)) return true;
-        return !it.v.open && !agrees(ln, base.classify(ln, month), it.v);
+        const p = base.classify(ln, month);
+        return it.v.open ? !asked(p) : !agrees(ln, p, it.v);
       }) : items;
       const next = bad.filter(it => it.at < it.options.length - 1);
       if (!next.length) break;
@@ -432,6 +456,6 @@ const Engine = (() => {
     return { text, lines: items.length, open: items.filter(it => it.v.open).length, bad: bad.length };
   }
 
-  return { parseLine, parseNotes, norm, Sorter, look, exportMonth, plainLabel, plainWords, calc, money, clean, INFLOW, OWED };
+  return { parseLine, parseNotes, norm, Sorter, look, exportMonth, plainLabel, plainWords, calc, money, clean, dec, HIDDEN, num, INFLOW, OWED };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
